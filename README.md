@@ -262,6 +262,11 @@ runtime through its own platform wheels.
 
 ## Method and prior work
 
+The detailed [implementation description](docs/implementation.md) covers input
+normalization, pitch-curve construction, analytical tooth geometry,
+cutter-trajectory undercuts, verification, and the engine's physical and
+numerical boundaries.
+
 The pitch-curve equations follow Uwe Bäsel,
 ["Determining the geometry of noncircular gears for given transmission
 function"](https://arxiv.org/abs/1905.02642). Tooth geometry is constructed by
