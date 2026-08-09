@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import sympy as sp
+from scipy.integrate import simpson
 
 from ._policy import (
     DEFAULT_ADDENDUM_FACTOR,
@@ -95,6 +96,225 @@ def _evaluate(
                 "over the design interval."
             )
         arrays.append(values)
+    return tuple(arrays)
+
+
+def _open_sample_grid(
+    active_start: float,
+    active_end: float,
+    samples: int,
+    padding_start: float,
+    padding_end: float,
+) -> tuple[np.ndarray, int, int]:
+    """Build a uniform padded grid with both active endpoints as knots."""
+
+    active_intervals = samples - 1
+    step = (active_end - active_start) / active_intervals
+    start_padding_intervals = max(1, math.ceil(padding_start / step))
+    end_padding_intervals = max(1, math.ceil(padding_end / step))
+    active_phis = np.linspace(active_start, active_end, active_intervals + 1)
+    left = active_start - step * np.arange(start_padding_intervals, 0, -1)
+    right = active_end + step * np.arange(1, end_padding_intervals + 1)
+    phis = np.concatenate((left, active_phis, right))
+    return (
+        phis,
+        start_padding_intervals,
+        start_padding_intervals + active_intervals,
+    )
+
+
+def _open_padding_spans(
+    expression: sp.Expr,
+    active_start: float,
+    active_end: float,
+    teeth: int,
+    padding_pitches: float,
+    samples: int,
+    *,
+    centrode: bool,
+) -> tuple[float, float]:
+    """Convert pitch-length padding to endpoint angular spans."""
+
+    probe_count = min(samples, 4097)
+    probe_phi = np.linspace(active_start, active_end, probe_count)
+    value, first, second = _evaluate(expression, probe_phi, (0, 1, 2))
+    if centrode:
+        if np.any(value <= 0.0):
+            raise ValueError(
+                "The centrode radius must stay strictly positive over the "
+                "requested interval"
+            )
+        density = np.hypot(value, first)
+        endpoint_density = (float(value[0]), float(value[-1]))
+    else:
+        if np.any(first <= MIN_MOTION_RATIO):
+            raise ValueError(
+                "The transmission derivative must stay strictly positive over "
+                "the requested interval"
+            )
+        density = np.hypot(second, first * (1.0 + first)) / (1.0 + first) ** 2
+        endpoint_density = (
+            float(first[0] / (1.0 + first[0])),
+            float(first[-1] / (1.0 + first[-1])),
+        )
+    active_pitch_length = float(simpson(density, x=probe_phi))
+    requested_pitch_length = padding_pitches * active_pitch_length / float(teeth)
+    # The endpoint transition can briefly lower the steady circular-arc
+    # density. This allowance keeps at least the requested usable pitch span.
+    allowance = 1.25
+    return (
+        allowance * requested_pitch_length / endpoint_density[0],
+        allowance * requested_pitch_length / endpoint_density[1],
+    )
+
+
+def _quintic_transition(
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
+    distance: np.ndarray,
+    span: float,
+    maximum_derivative: int,
+) -> tuple[np.ndarray, ...]:
+    """Evaluate a quintic Hermite transition and its distance derivatives."""
+
+    value0, first0, second0 = start
+    value1, first1, second1 = end
+    a0 = value0
+    a1 = span * first0
+    a2 = 0.5 * span * span * second0
+    value_error = value1 - (a0 + a1 + a2)
+    slope_error = span * first1 - (a1 + 2.0 * a2)
+    curvature_error = span * span * second1 - 2.0 * a2
+    coefficients = (
+        a0,
+        a1,
+        a2,
+        10.0 * value_error - 4.0 * slope_error + 0.5 * curvature_error,
+        -15.0 * value_error + 7.0 * slope_error - curvature_error,
+        6.0 * value_error - 3.0 * slope_error + 0.5 * curvature_error,
+    )
+    parameter = np.asarray(distance, dtype=float) / span
+    results: list[np.ndarray] = []
+    for derivative in range(maximum_derivative + 1):
+        derived = np.polynomial.polynomial.polyder(coefficients, m=derivative)
+        results.append(
+            np.asarray(
+                np.polynomial.polynomial.polyval(parameter, derived)
+                / span**derivative,
+                dtype=float,
+            )
+        )
+    return tuple(results)
+
+
+def _open_extension_transition_intervals(
+    *,
+    value: float,
+    first: float,
+    second: float,
+    step: float,
+    available: int,
+    maximum_span: float,
+    flatten: bool,
+) -> int:
+    """Choose a short endpoint transition that avoids a large radial excursion."""
+
+    limits = [available, max(1, math.floor(maximum_span / step))]
+    if flatten:
+        radial_budget = 0.25 * value
+        if abs(first) > np.finfo(float).tiny:
+            limits.append(max(1, math.floor(radial_budget / (abs(first) * step))))
+        if abs(second) > np.finfo(float).tiny:
+            limits.append(
+                max(1, math.floor(math.sqrt(radial_budget / abs(second)) / step))
+            )
+    elif abs(second) > np.finfo(float).tiny:
+        limits.append(max(1, math.floor(0.5 * first / (abs(second) * step))))
+    return max(1, min(limits))
+
+
+def _evaluate_open_with_padding(
+    expression: sp.Expr,
+    phis: np.ndarray,
+    active_start_index: int,
+    active_end_index: int,
+    *,
+    maximum_transition_span: float,
+    centrode: bool,
+) -> tuple[np.ndarray, ...]:
+    """Evaluate only the requested interval and synthesize smooth padding.
+
+    Transmission padding settles to the endpoint angular ratio, preserving
+    approximately constant pitch radii. Direct-centrode padding settles to a
+    circular arc at nearly the endpoint radius. Both transitions match value,
+    tangent, and second derivative at the requested boundary.
+    """
+
+    derivative_orders = (0, 1, 2) if centrode else (0, 1, 2, 3)
+    active = _evaluate(
+        expression,
+        phis[active_start_index : active_end_index + 1],
+        derivative_orders,
+    )
+    arrays = [np.empty_like(phis) for _ in derivative_orders]
+    for target, values in zip(arrays, active, strict=True):
+        target[active_start_index : active_end_index + 1] = values
+
+    step = float(phis[1] - phis[0])
+    for boundary_index, direction, padding_intervals in (
+        (active_start_index, -1, active_start_index),
+        (active_end_index, 1, len(phis) - 1 - active_end_index),
+    ):
+        value = float(arrays[0][boundary_index])
+        first = float(arrays[1][boundary_index])
+        second = float(arrays[2][boundary_index])
+        transition_intervals = _open_extension_transition_intervals(
+            value=value,
+            first=first,
+            second=second,
+            step=step,
+            available=padding_intervals,
+            maximum_span=maximum_transition_span,
+            flatten=centrode,
+        )
+        transition_span = transition_intervals * step
+        outward_first = direction * first
+        if centrode:
+            end_value = value
+            end_outward_first = 0.0
+        else:
+            end_value = value + outward_first * transition_span
+            end_outward_first = outward_first
+        transition = _quintic_transition(
+            (value, outward_first, second),
+            (end_value, end_outward_first, 0.0),
+            step * np.arange(1, transition_intervals + 1),
+            transition_span,
+            len(derivative_orders) - 1,
+        )
+
+        if direction < 0:
+            indices = boundary_index - np.arange(1, padding_intervals + 1)
+        else:
+            indices = boundary_index + np.arange(1, padding_intervals + 1)
+        transition_indices = indices[:transition_intervals]
+        for order, (target, values) in enumerate(
+            zip(arrays, transition, strict=True)
+        ):
+            target[transition_indices] = values * (
+                direction if order % 2 else 1.0
+            )
+
+        outer_indices = indices[transition_intervals:]
+        if len(outer_indices):
+            outer_distance = step * np.arange(
+                1, padding_intervals - transition_intervals + 1
+            )
+            arrays[0][outer_indices] = end_value + end_outward_first * outer_distance
+            arrays[1][outer_indices] = direction * end_outward_first
+            for target in arrays[2:]:
+                target[outer_indices] = 0.0
+
     return tuple(arrays)
 
 
@@ -338,11 +558,24 @@ def generate_from_transmission(
     active_end = drive_end
 
     if open_:
-        mean_pitch = (active_end - active_start) / float(teeth)
-        padding = padding_pitches * mean_pitch
-        domain_start = active_start - padding
-        domain_end = active_end + padding
-        phis = np.linspace(domain_start, domain_end, samples)
+        padding_start, padding_end = _open_padding_spans(
+            parsed,
+            active_start,
+            active_end,
+            teeth,
+            padding_pitches,
+            samples,
+            centrode=False,
+        )
+        phis, active_start_index, active_end_index = _open_sample_grid(
+            active_start,
+            active_end,
+            samples,
+            padding_start,
+            padding_end,
+        )
+        domain_start = float(phis[0])
+        domain_end = float(phis[-1])
         cycle_delta = float(
             sp.N(parsed.subs(PHI, active_end) - parsed.subs(PHI, active_start))
         )
@@ -389,11 +622,22 @@ def generate_from_transmission(
         ) * sample_multiple
         phis = np.linspace(domain_start, domain_end, sample_count, endpoint=False)
 
-    arrays = _evaluate(parsed, phis, (0, 1, 2, 3))
+    arrays = (
+        _evaluate_open_with_padding(
+            parsed,
+            phis,
+            active_start_index,
+            active_end_index,
+            maximum_transition_span=(active_end - active_start) / teeth,
+            centrode=False,
+        )
+        if open_
+        else _evaluate(parsed, phis, (0, 1, 2, 3))
+    )
     if np.any(arrays[1] <= MIN_MOTION_RATIO):
         raise ValueError(
             "The transmission derivative must stay strictly positive over the "
-            "complete sampled domain"
+            "requested interval"
         )
 
     output_root = Path(output_directory).expanduser().resolve()
@@ -499,11 +743,24 @@ def generate_from_centrode(
     active_start = drive_start
     active_end = drive_end
     if open_:
-        mean_pitch = (active_end - active_start) / float(teeth)
-        padding = padding_pitches * mean_pitch
-        domain_start = active_start - padding
-        domain_end = active_end + padding
-        phis = np.linspace(domain_start, domain_end, samples)
+        padding_start, padding_end = _open_padding_spans(
+            parsed,
+            active_start,
+            active_end,
+            teeth,
+            padding_pitches,
+            samples,
+            centrode=True,
+        )
+        phis, active_start_index, active_end_index = _open_sample_grid(
+            active_start,
+            active_end,
+            samples,
+            padding_start,
+            padding_end,
+        )
+        domain_start = float(phis[0])
+        domain_end = float(phis[-1])
     else:
         domain_start = active_start
         domain_end = active_start + period
@@ -524,11 +781,22 @@ def generate_from_centrode(
                 )
         phis = np.linspace(domain_start, domain_end, samples, endpoint=False)
 
-    arrays = _evaluate(parsed, phis, (0, 1, 2))
+    arrays = (
+        _evaluate_open_with_padding(
+            parsed,
+            phis,
+            active_start_index,
+            active_end_index,
+            maximum_transition_span=(active_end - active_start) / (4.0 * teeth),
+            centrode=True,
+        )
+        if open_
+        else _evaluate(parsed, phis, (0, 1, 2))
+    )
     if np.any(arrays[0] <= 0.0):
         raise ValueError(
-            "The centrode radius must stay strictly positive over the complete "
-            "sampled domain"
+            "The centrode radius must stay strictly positive over the requested "
+            "interval"
         )
 
     output_root = Path(output_directory).expanduser().resolve()

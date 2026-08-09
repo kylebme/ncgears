@@ -334,6 +334,81 @@ def test_transmission_frontend_samples_motion_law(tmp_path: Path) -> None:
     assert run.call_args.kwargs["plot"] is True
 
 
+def test_open_transmission_synthesizes_padding_outside_requested_interval(
+    tmp_path: Path,
+) -> None:
+    sentinel = object()
+    with patch("ncgears.api._run_generator", return_value=sentinel) as run:
+        result = ncgears.generate(
+            "phi**2",
+            name="open_quadratic_internal_padding",
+            teeth=6,
+            open_=True,
+            drive_start=0.5,
+            drive_end=2.0,
+            samples=1024,
+            output_directory=tmp_path,
+        )
+
+    assert result is sentinel
+    table = np.loadtxt(
+        tmp_path
+        / "open_quadratic_internal_padding"
+        / "transmission.csv",
+        delimiter=",",
+        skiprows=1,
+    )
+    start = int(np.flatnonzero(np.isclose(table[:, 0], 0.5, atol=1e-14))[0])
+    end = int(np.flatnonzero(np.isclose(table[:, 0], 2.0, atol=1e-14))[0])
+    active_phi = table[start : end + 1, 0]
+
+    assert table[0, 0] < 0.0
+    assert 2.0 * table[0, 0] < 0.0  # The source derivative is invalid here.
+    assert np.all(table[:, 2] > 0.0)
+    assert np.allclose(table[start : end + 1, 1], active_phi**2 - 0.25)
+    assert np.allclose(table[start : end + 1, 2], 2.0 * active_phi)
+    assert table[0, 2] == pytest.approx(1.0)
+    assert table[0, 3] == pytest.approx(0.0)
+    assert table[-1, 2] == pytest.approx(4.0)
+    assert table[-1, 3] == pytest.approx(0.0)
+    assert run.call_args.kwargs["active_start"] == pytest.approx(0.5)
+    assert run.call_args.kwargs["active_end"] == pytest.approx(2.0)
+
+
+def test_open_centrode_synthesizes_nearly_circular_padding(tmp_path: Path) -> None:
+    sentinel = object()
+    with patch("ncgears.api._run_generator", return_value=sentinel):
+        result = ncgears.generate_from_centrode(
+            "0.6 + phi",
+            name="open_centrode_internal_padding",
+            teeth=6,
+            open_=True,
+            drive_end=1.0,
+            samples=1024,
+            output_directory=tmp_path,
+        )
+
+    assert result is sentinel
+    table = np.loadtxt(
+        tmp_path / "open_centrode_internal_padding" / "centrode.csv",
+        delimiter=",",
+        skiprows=1,
+    )
+    start = int(np.flatnonzero(np.isclose(table[:, 0], 0.0, atol=1e-14))[0])
+    end = int(np.flatnonzero(np.isclose(table[:, 0], 1.0, atol=1e-14))[0])
+    active_phi = table[start : end + 1, 0]
+
+    assert table[0, 0] < -0.6
+    assert 0.6 + table[0, 0] < 0.0  # The source radius is invalid here.
+    assert np.all(table[:, 1] > 0.0)
+    assert np.allclose(table[start : end + 1, 1], 0.6 + active_phi)
+    assert np.allclose(table[start : end + 1, 2], 1.0)
+    assert table[0, 2] == pytest.approx(0.0)
+    assert table[0, 3] == pytest.approx(0.0)
+    assert table[-1, 2] == pytest.approx(0.0)
+    assert table[-1, 3] == pytest.approx(0.0)
+
+
 def test_transmission_frontend_forwards_normalized_clearance(tmp_path: Path) -> None:
     with patch("ncgears.api._run_generator") as run:
         ncgears.generate(

@@ -99,11 +99,17 @@ Increase `samples_per_radian` when:
 Open bodies are assembled from the same analytical flank, fillet, addendum, and
 dedendum curves as closed gears. Each curve is clipped in rolling-arc parameter
 space to the active interval. The body then closes along one quarter of the
-centrode. Input padding supplies enough motion history to solve endpoint tooth
-geometry, but does not define or clip the finished body.
+centrode. Construction padding supplies enough motion history to solve endpoint
+tooth geometry, but does not define or clip the finished body. For expression
+input, that padding is synthesized internally: a piecewise-quintic continuation
+matches the endpoint value, tangent, and second derivative before settling to
+an approximately circular centrode. The user's expression is evaluated only
+over the requested interval.
 
 An open output is intended for its finite operating range and must not be
-treated as a continuously rotating closed pair.
+treated as a continuously rotating closed pair. Either member may span one
+complete body revolution; spans greater than one revolution remain unsupported
+because they cannot form a single non-self-overlapping open body boundary.
 
 ## Sampled motion representation
 

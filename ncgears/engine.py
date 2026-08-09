@@ -166,6 +166,28 @@ def _samples_for_pitch_span(low: float, high: float, pitch: float) -> int:
     return max(INTERSECTION_MIN_SAMPLES, intervals + 1)
 
 
+def _open_aligned_integration_intervals(
+    config: EngineConfig,
+    minimum_active_intervals: int = INTEGRATION_INTERVAL_COUNT,
+) -> int:
+    """Keep open active endpoints on the integration grid.
+
+    Synthetic padding may have very different angular lengths at the two
+    endpoints. Basing quadrature density on that complete artificial domain
+    would otherwise make the finished active body depend on padding depth.
+    """
+
+    input_intervals = len(config.samples) - 1
+    input_step = (config.domain_end - config.domain_start) / input_intervals
+    active_intervals = round(
+        (config.active_end - config.active_start) / input_step
+    )
+    subdivisions = max(1, math.ceil(minimum_active_intervals / active_intervals))
+    if input_intervals * subdivisions % 2:
+        subdivisions += 1
+    return input_intervals * subdivisions
+
+
 @dataclass(frozen=True)
 class EngineConfig:
     name: str
@@ -816,7 +838,6 @@ def _materialize_centrode(config: EngineConfig) -> EngineConfig:
     radii = np.asarray(law(check_phi), dtype=float)
     if np.any(radii <= 0.0) or not np.all(np.isfinite(radii)):
         raise ValueError("Centrode radius must stay positive and finite")
-    maximum_radius = float(np.max(radii))
     integration_start = config.active_start if config.open_ else config.domain_start
     integration_end = (
         config.active_end if config.open_ else config.domain_start + config.period
@@ -826,6 +847,7 @@ def _materialize_centrode(config: EngineConfig) -> EngineConfig:
         integration_start, integration_end, analysis_intervals + 1
     )
     integration_radii = np.asarray(law(integration_phi), dtype=float)
+    maximum_radius = float(np.max(integration_radii))
 
     def cycle_advance(center: float) -> float:
         return float(
@@ -931,6 +953,11 @@ class _GearGenerator:
             config.domain_start,
             config.domain_end,
             self.closed,
+            (
+                INTEGRATION_INTERVAL_COUNT
+                if self.closed
+                else _open_aligned_integration_intervals(config)
+            ),
         )
         self.total_integral = float(
             self.arc_integral.integral(self.active_start, self.active_end)
@@ -1053,8 +1080,9 @@ class _GearGenerator:
         self, phi: float | FloatArray
     ) -> complex | NDArray[np.complex128]:
         values = np.asarray(phi, dtype=float)
+        angle = values - self.active_start
         result = np.asarray(self._drive_radius(values), dtype=float) * np.exp(
-            -1j * values
+            -1j * angle
         )
         return complex(result) if result.ndim == 0 else result
 
@@ -1062,8 +1090,11 @@ class _GearGenerator:
         self, phi: float | FloatArray
     ) -> complex | NDArray[np.complex128]:
         values = np.asarray(phi, dtype=float)
+        angle = np.asarray(self._psi(values), dtype=float) - float(
+            self._psi(self.active_start)
+        )
         result = -np.asarray(self._driven_radius(values), dtype=float) * np.exp(
-            1j * np.asarray(self._psi(values), dtype=float)
+            1j * angle
         )
         return complex(result) if result.ndim == 0 else result
 
@@ -1077,7 +1108,7 @@ class _GearGenerator:
         base = (second - 1j * first * (1.0 + first)) / np.hypot(
             second, first * (1.0 + first)
         )
-        result = base * np.exp(-1j * values)
+        result = base * np.exp(-1j * (values - self.active_start))
         return complex(result) if result.ndim == 0 else result
 
     def _driven_tangent(
@@ -1091,7 +1122,7 @@ class _GearGenerator:
         base = (second - 1j * first * (1.0 + first)) / np.hypot(
             second, first * (1.0 + first)
         )
-        result = base * np.exp(1j * psi)
+        result = base * np.exp(1j * (psi - float(self._psi(self.active_start))))
         return complex(result) if result.ndim == 0 else result
 
     def _drive_curvature(self, phi: FloatArray) -> FloatArray:
@@ -1280,14 +1311,14 @@ class _GearGenerator:
         values = np.asarray(phi, dtype=float)
         if driven:
             psi, first, second = self.motion.evaluate(values, (0, 1, 2))
-            angle = np.asarray(psi, dtype=float)
+            angle = np.asarray(psi, dtype=float) - float(self._psi(self.active_start))
             radius = self.center_distance / (1.0 + np.asarray(first, dtype=float))
             rotation = np.exp(1j * angle)
             centrode = -radius * rotation
         else:
             first, second = self.motion.evaluate(values, (1, 2))
             first = np.asarray(first, dtype=float)
-            angle = -values
+            angle = -(values - self.active_start)
             radius = self.center_distance * first / (1.0 + first)
             rotation = np.exp(1j * angle)
             centrode = radius * rotation
@@ -2257,9 +2288,9 @@ class _GearGenerator:
                 if driven
                 else self.active_end - self.active_start
             )
-            if abs(body_span) >= 2.0 * math.pi - ANGLE_CLOSURE_TOLERANCE:
+            if abs(body_span) > 2.0 * math.pi + ANGLE_CLOSURE_TOLERANCE:
                 raise ValueError(
-                    "Open gear body span must be less than one body revolution"
+                    "Open gear body span must not exceed one body revolution"
                 )
             active_start_arc = 0.0
             active_end_arc = teeth * math.pi * self.config.module
@@ -3235,14 +3266,11 @@ class _GearGenerator:
                     for run in runs:
                         first_inside = int(run[0])
                         last_inside = int(run[-1])
-                        if not self.closed and (
-                            first_inside == 0
-                            or last_inside == search_count - 1
-                        ):
-                            raise RuntimeError(
-                                "An addendum vertex intersection reaches an open "
-                                "motion endpoint; increase source-domain padding"
-                            )
+                        # A full-turn open body can remain intersected at the
+                        # deliberately finite synthetic search edge. Retain
+                        # that open-ended run: the narrow-strip closure below
+                        # bounds its cut without asking the source expression
+                        # for still more motion history.
                         indices = np.mod(run, search_count)
                         run_points = trajectory[indices]
                         distances = target.boundary.distance(
@@ -3642,7 +3670,7 @@ class _GearGenerator:
             sample_count,
         )
         radius = np.asarray(self._drive_radius(phi), dtype=float)
-        centrode = radius * np.exp(-1j * phi)
+        centrode = radius * np.exp(-1j * (phi - self.active_start))
         centrode_points = np.column_stack((centrode.real, centrode.imag))
 
         # GEOS' default Hausdorff metric is discrete: it measures every vertex

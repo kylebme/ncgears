@@ -185,8 +185,11 @@ remains guarded, so a crossed root-side segment cannot survive as a narrow
 material sliver.
 Finite open profiles clip each analytical curve in rolling-arc parameter space,
 then follow one quarter of the centrode back across the inner boundary.
-Source-domain padding is used only to solve endpoint teeth; it cannot change or
-clip the finished body.
+For endpoint teeth, ncgears adds a piecewise-quintic continuation outside the
+requested interval. It matches the supplied curve's value, tangent, and second
+derivative, then settles to an approximately constant pitch radius. The input
+expression only needs to be valid on the requested interval, and construction
+padding cannot change or clip the finished body.
 
 ## Closed and open designs
 

@@ -494,6 +494,60 @@ def test_open_high_ratio_needs_only_documented_minimum_padding(
     assert pair.ratio == pytest.approx(2.2)
 
 
+def test_open_quadratic_only_needs_to_be_valid_on_requested_range(
+    tmp_path: Path,
+) -> None:
+    pair = ncgears.generate(
+        "phi**2",
+        name="open_quadratic_requested_range_only",
+        teeth=6,
+        open_=True,
+        drive_start=0.5,
+        drive_end=2.0,
+        samples=1024,
+        samples_per_radian=20,
+        output_directory=tmp_path,
+    )
+
+    _assert_verified_pair(pair)
+    assert pair.metadata["domain_start"] < 0.0
+    assert pair.ratio == pytest.approx(2.5)
+
+
+def test_open_full_turn_is_supported_and_start_angle_does_not_shift_clipping(
+    tmp_path: Path,
+) -> None:
+    pairs = [
+        ncgears.generate(
+            "2*phi",
+            name=f"open_full_turn_start_{start:g}",
+            teeth=12,
+            open_=True,
+            drive_start=start,
+            drive_end=start + math.pi,
+            padding_pitches=2.5,
+            samples=1024,
+            samples_per_radian=20,
+            output_directory=tmp_path,
+        )
+        for start in (0.0, 1.0)
+    ]
+    for pair in pairs:
+        _assert_verified_pair(pair)
+        assert pair.metadata["topology"] == "open"
+        assert pair.metadata["cycle_delta"] == pytest.approx(2.0 * math.pi)
+
+    unshifted, shifted = pairs
+    for member in ("drive_outline", "driven_outline"):
+        unshifted_polygon = Polygon(getattr(unshifted, member))
+        shifted_polygon = Polygon(getattr(shifted, member))
+        assert unshifted_polygon.hausdorff_distance(shifted_polygon) < 5e-5
+        assert shifted_polygon.area == pytest.approx(
+            unshifted_polygon.area,
+            abs=5e-5,
+        )
+
+
 def test_open_quadratic_uses_parameter_clipped_padding_invariant_boundary(
     tmp_path: Path,
 ) -> None:
