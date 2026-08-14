@@ -11,12 +11,19 @@ from ._policy import (
     DEFAULT_GIF_FPS,
     DEFAULT_GIF_FRAMES,
     DEFAULT_INPUT_SAMPLES,
+    DEFAULT_MESH_MAX_ERROR_MODULES,
     DEFAULT_MODULE,
     DEFAULT_PRESSURE_ANGLE_DEG,
     DEFAULT_SAMPLES_PER_RADIAN,
     DEFAULT_TEETH,
 )
-from .api import generate_from_centrode, generate_from_transmission
+from .api import (
+    generate_bevel_from_centrode,
+    generate_bevel_from_transmission,
+    generate_from_centrode,
+    generate_from_transmission,
+)
+from .bevel import BevelGearPair
 from .errors import ncgearsError
 
 
@@ -33,6 +40,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--centrode",
         action="store_true",
         help="interpret the expression as the drive pitch radius r(phi)",
+    )
+    parser.add_argument(
+        "--bevel",
+        action="store_true",
+        help="generate watertight straight-tooth 3D bevel meshes",
+    )
+    parser.add_argument(
+        "--shaft-angle",
+        type=float,
+        default=90.0,
+        metavar="DEGREES",
+        help="intersecting shaft angle for --bevel (default: 90)",
+    )
+    parser.add_argument(
+        "--face-width",
+        type=float,
+        metavar="MM",
+        help="bevel face width along the pitch cone; derived when omitted",
+    )
+    parser.add_argument(
+        "--mesh-max-error",
+        type=float,
+        default=DEFAULT_MESH_MAX_ERROR_MODULES,
+        metavar="MODULES",
+        help="maximum 3D mesh section deviation in module units",
     )
     parser.add_argument("--name", default="gear_pair")
     parser.add_argument("--teeth", type=int, default=DEFAULT_TEETH)
@@ -98,6 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gif-fps", type=int, default=DEFAULT_GIF_FPS)
     parser.add_argument("--svg", type=Path, help="also export an assembled SVG")
     parser.add_argument("--dxf", type=Path, help="also export an assembled DXF")
+    parser.add_argument("--stl", type=Path, help="export an assembled bevel STL")
+    parser.add_argument("--obj", type=Path, help="export an assembled bevel OBJ")
     parser.add_argument(
         "--dxf-max-error",
         type=float,
@@ -131,27 +165,63 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         if args.centrode:
-            pair = generate_from_centrode(
+            function = (
+                generate_bevel_from_centrode
+                if args.bevel
+                else generate_from_centrode
+            )
+            bevel = (
+                {
+                    "shaft_angle_deg": args.shaft_angle,
+                    "face_width": args.face_width,
+                    "mesh_max_error": args.mesh_max_error,
+                }
+                if args.bevel
+                else {}
+            )
+            pair = function(
                 args.expression,
                 reference_center_distance=args.center_distance,
                 target_cycle_delta=args.cycle_delta,
+                **bevel,
                 **common,
             )
         else:
             if args.center_distance is not None:
                 raise ValueError("--center-distance requires --centrode")
-            pair = generate_from_transmission(args.expression, **common)
+            function = (
+                generate_bevel_from_transmission
+                if args.bevel
+                else generate_from_transmission
+            )
+            bevel = (
+                {
+                    "shaft_angle_deg": args.shaft_angle,
+                    "face_width": args.face_width,
+                    "mesh_max_error": args.mesh_max_error,
+                }
+                if args.bevel
+                else {}
+            )
+            pair = function(args.expression, **bevel, **common)
         if args.svg:
             pair.export_svg(args.svg)
         if args.dxf:
             pair.export_dxf(args.dxf, max_error=args.dxf_max_error)
+        if args.stl or args.obj:
+            if not isinstance(pair, BevelGearPair):
+                raise ValueError("--stl and --obj require --bevel")
+            if args.stl:
+                pair.export_stl(args.stl)
+            if args.obj:
+                pair.export_obj(args.obj)
         if args.gif:
             pair.render_gif(
                 None if args.gif is True else args.gif,
                 frames=args.gif_frames,
                 fps=args.gif_fps,
             )
-    except (ncgearsError, ValueError, OSError) as error:
+    except (ncgearsError, ValueError, RuntimeError, OSError) as error:
         parser.exit(2, f"ncgears: error: {error}\n")
 
     print(pair.summary())

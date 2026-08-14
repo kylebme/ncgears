@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import sympy as sp
@@ -17,6 +18,7 @@ from ._policy import (
     DEFAULT_DEDENDUM_FACTOR,
     DEFAULT_FILLET_FACTOR,
     DEFAULT_INPUT_SAMPLES,
+    DEFAULT_MESH_MAX_ERROR_MODULES,
     DEFAULT_MODULE,
     DEFAULT_PADDING_PITCHES,
     DEFAULT_PRESSURE_ANGLE_DEG,
@@ -34,6 +36,9 @@ from ._policy import (
 from .engine import generate_geometry, load_engine_config
 from .errors import GenerationError
 from .result import GearPair
+
+if TYPE_CHECKING:
+    from .bevel import BevelGearPair
 
 PHI = sp.Symbol("phi", real=True)
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -847,3 +852,146 @@ def generate_from_centrode(
 # The most common use starts with a motion law, so it receives the shortest
 # name. The explicit function remains available for discoverability.
 generate = generate_from_transmission
+
+
+def generate_bevel_from_transmission(
+    expression: str | sp.Expr,
+    *,
+    name: str = "bevel_pair",
+    description: str | None = None,
+    teeth: int = DEFAULT_TEETH,
+    module: float = DEFAULT_MODULE,
+    shaft_angle_deg: float = 90.0,
+    face_width: float | None = None,
+    pressure_angle_deg: float = DEFAULT_PRESSURE_ANGLE_DEG,
+    addendum_factor: float = DEFAULT_ADDENDUM_FACTOR,
+    dedendum_factor: float = DEFAULT_DEDENDUM_FACTOR,
+    fillet_factor: float = DEFAULT_FILLET_FACTOR,
+    clearance: float = 0.0,
+    root_clearance: float = 0.0,
+    max_backlash_deg: float | None = None,
+    drive_start: float = 0.0,
+    drive_end: float = 2.0 * math.pi,
+    period: float = 2.0 * math.pi,
+    open_: bool = False,
+    samples: int = DEFAULT_INPUT_SAMPLES,
+    padding_pitches: float = DEFAULT_PADDING_PITCHES,
+    samples_per_radian: int = DEFAULT_SAMPLES_PER_RADIAN,
+    mesh_max_error: float = DEFAULT_MESH_MAX_ERROR_MODULES,
+    output_directory: str | Path = "out",
+    generator: str | Path | None = None,
+    export_meshes: bool = True,
+    render: bool = False,
+    plot: bool = False,
+) -> BevelGearPair:
+    """Generate a 3D straight-tooth noncircular bevel pair from ``psi(phi)``.
+
+    The returned result includes watertight local meshes, common-apex assembly
+    transforms, STL/OBJ exports, and the verified large-end two-dimensional
+    outlines. ``module`` is the large-end module; ``face_width`` is measured
+    along the pitch-cone generator.
+    """
+
+    pair = generate_from_transmission(
+        expression,
+        name=name,
+        description=description,
+        teeth=teeth,
+        module=module,
+        pressure_angle_deg=pressure_angle_deg,
+        addendum_factor=addendum_factor,
+        dedendum_factor=dedendum_factor,
+        fillet_factor=fillet_factor,
+        clearance=clearance,
+        root_clearance=root_clearance,
+        max_backlash_deg=max_backlash_deg,
+        drive_start=drive_start,
+        drive_end=drive_end,
+        period=period,
+        open_=open_,
+        samples=samples,
+        padding_pitches=padding_pitches,
+        samples_per_radian=samples_per_radian,
+        output_directory=output_directory,
+        generator=generator,
+        render=render,
+        plot=plot,
+    )
+    return pair.to_bevel(
+        shaft_angle_deg=shaft_angle_deg,
+        face_width=face_width,
+        mesh_max_error=mesh_max_error,
+        export_meshes=export_meshes,
+    )
+
+
+def generate_bevel_from_centrode(
+    expression: str | sp.Expr,
+    *,
+    name: str = "bevel_centrode_pair",
+    description: str | None = None,
+    teeth: int = DEFAULT_TEETH,
+    module: float = DEFAULT_MODULE,
+    shaft_angle_deg: float = 90.0,
+    face_width: float | None = None,
+    pressure_angle_deg: float = DEFAULT_PRESSURE_ANGLE_DEG,
+    addendum_factor: float = DEFAULT_ADDENDUM_FACTOR,
+    dedendum_factor: float = DEFAULT_DEDENDUM_FACTOR,
+    fillet_factor: float = DEFAULT_FILLET_FACTOR,
+    clearance: float = 0.0,
+    root_clearance: float = 0.0,
+    max_backlash_deg: float | None = None,
+    drive_start: float = 0.0,
+    drive_end: float = 2.0 * math.pi,
+    period: float = 2.0 * math.pi,
+    open_: bool = False,
+    samples: int = DEFAULT_INPUT_SAMPLES,
+    padding_pitches: float = DEFAULT_PADDING_PITCHES,
+    reference_center_distance: float | None = None,
+    target_cycle_delta: float = 2.0 * math.pi,
+    samples_per_radian: int = DEFAULT_SAMPLES_PER_RADIAN,
+    mesh_max_error: float = DEFAULT_MESH_MAX_ERROR_MODULES,
+    output_directory: str | Path = "out",
+    generator: str | Path | None = None,
+    export_meshes: bool = True,
+    render: bool = False,
+    plot: bool = False,
+) -> BevelGearPair:
+    """Generate a 3D straight-tooth bevel pair from drive radius ``r(phi)``."""
+
+    pair = generate_from_centrode(
+        expression,
+        name=name,
+        description=description,
+        teeth=teeth,
+        module=module,
+        pressure_angle_deg=pressure_angle_deg,
+        addendum_factor=addendum_factor,
+        dedendum_factor=dedendum_factor,
+        fillet_factor=fillet_factor,
+        clearance=clearance,
+        root_clearance=root_clearance,
+        max_backlash_deg=max_backlash_deg,
+        drive_start=drive_start,
+        drive_end=drive_end,
+        period=period,
+        open_=open_,
+        samples=samples,
+        padding_pitches=padding_pitches,
+        reference_center_distance=reference_center_distance,
+        target_cycle_delta=target_cycle_delta,
+        samples_per_radian=samples_per_radian,
+        output_directory=output_directory,
+        generator=generator,
+        render=render,
+        plot=plot,
+    )
+    return pair.to_bevel(
+        shaft_angle_deg=shaft_angle_deg,
+        face_width=face_width,
+        mesh_max_error=mesh_max_error,
+        export_meshes=export_meshes,
+    )
+
+
+generate_bevel = generate_bevel_from_transmission

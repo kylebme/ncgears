@@ -3,10 +3,11 @@
 `ncgears` generates noncircular gear pairs from a transmission law or a
 pitch-curve shape.
 
-The generator creates 2D outlines, verifies the assembled pair for interference
-and contact-motion error, and exports CSV, SVG, DXF, JSON, PNG, and animated GIF
-files. It supports closed gears, finite open segments, deep nonconvex pitch
-curves, unequal ratios, and generalized-involute teeth.
+The generator creates 2D outlines or watertight straight-tooth 3D bevel models,
+verifies the source pair for interference and contact-motion error, and exports
+CSV, SVG, DXF, STL, OBJ, JSON, PNG, and animated GIF files. It supports closed
+gears, finite open segments, deep nonconvex pitch curves, unequal ratios, and
+generalized-involute teeth.
 The complete application and geometry pipeline are implemented in Python;
 Shapely/GEOS provides robust floating-point polygon operations.
 
@@ -38,6 +39,10 @@ ncgears "phi - 0.08*sin(2*phi)" --teeth 24 --module 1.5 \
 ncgears "1 + 0.08*cos(2*phi)" --centrode --teeth 20 \
   --name centrode_two_lobe
 
+# Intersecting-axis 3D pair; writes drive.stl, driven.stl, and pair.obj.
+ncgears "phi - 0.08*sin(2*phi)" --bevel --teeth 24 --module 1.5 \
+  --shaft-angle 90 --face-width 6 --name two_lobe_bevel
+
 # Offset every face inward by 0.04 module on each gear.
 ncgears "phi - 0.08*sin(2*phi)" --clearance 0.04
 
@@ -67,6 +72,49 @@ print(pair.summary())
 pair.export_dxf("two_lobe.dxf")
 pair.export_svg("two_lobe.svg")
 ```
+
+## Noncircular bevel gears
+
+Use `generate_bevel()` to turn the verified noncircular tooth sections into a
+straight-tooth bevel pair. `module` is the large-end module, `shaft_angle_deg`
+is the angle between the intersecting shaft axes, and `face_width` is measured
+along the common pitch-cone generator. Bevel generation currently requires a
+closed pair so both complete tooth counts define the pitch cones:
+
+```python
+import ncgears
+
+pair = ncgears.generate_bevel(
+    "phi - 0.08*sin(2*phi)",
+    teeth=24,
+    module=1.5,
+    shaft_angle_deg=90,
+    face_width=6.0,
+    name="two_lobe_bevel",
+)
+
+pair.drive_mesh                 # indexed vertices and triangular faces
+pair.driven_mesh
+pair.assembled_drive_mesh       # transformed to the common pitch-cone apex
+pair.assembled_driven_mesh
+pair.export_stl("assembly.stl")
+pair.export_obj("assembly.obj")
+```
+
+Generation automatically writes local `drive.stl` and `driven.stl` solids plus
+an assembled `pair.obj`. Each mesh is required to be oriented, watertight, and
+manifold. `mesh_max_error` controls large-end boundary simplification in module
+units and defaults to `0.001`; set it to zero to retain every outline point.
+
+The pitch-cone angles are solved from the shaft angle and tooth-count ratio, and
+both members are placed on one common apex. The verified planar outlines are the
+large-end sections; every section toward the apex is a radial similarity of that
+boundary. This is a practical straight-tooth conical-loft model, not a spherical
+involute or a tooth-bearing/load analysis. Validate contact pattern, strength,
+manufacturing allowances, and mounting tolerances before production.
+
+An existing result can also be converted with
+`pair.to_bevel(shaft_angle_deg=90, face_width=6.0)`.
 
 DXF outlines are simplified by default to a maximum deviation of `0.001`
 module from the full-resolution generated path. Override this in module units

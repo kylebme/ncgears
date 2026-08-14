@@ -18,11 +18,14 @@ from shapely.geometry import Polygon
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
 
+    from .bevel import BevelGearPair
+
 from ._policy import (
     DEFAULT_DXF_MAX_ERROR_MODULES,
     DEFAULT_GIF_DPI,
     DEFAULT_GIF_FPS,
     DEFAULT_GIF_FRAMES,
+    DEFAULT_MESH_MAX_ERROR_MODULES,
     OUTLINE_COORDINATE_COLUMNS,
     SVG_MARGIN_FRACTION,
     SVG_STROKE_WIDTH_FRACTION,
@@ -59,7 +62,12 @@ class GearPair:
         result_directory = Path(directory).expanduser().resolve()
         metadata_path = result_directory / "metadata.json"
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        return cls(
+        result_type: type[GearPair] = cls
+        if cls is GearPair and metadata.get("gear_geometry") == "noncircular_bevel":
+            from .bevel import BevelGearPair
+
+            result_type = BevelGearPair
+        return result_type(
             directory=result_directory,
             drive_outline=_load_outline(result_directory / "drive.csv"),
             driven_outline=_load_outline(result_directory / "driven.csv"),
@@ -130,6 +138,32 @@ class GearPair:
         points = self.driven_outline.copy()
         points[:, 0] += self.center_distance
         return points
+
+    def to_bevel(
+        self,
+        *,
+        shaft_angle_deg: float = 90.0,
+        face_width: float | None = None,
+        mesh_max_error: float = DEFAULT_MESH_MAX_ERROR_MODULES,
+        export_meshes: bool = True,
+    ) -> BevelGearPair:
+        """Create a straight-tooth 3D bevel model from this generated pair.
+
+        ``face_width`` is measured along the common pitch-cone generator in
+        millimetres. If omitted, it defaults to the smaller of ten modules and
+        one third of the pitch-cone distance. ``mesh_max_error`` controls
+        boundary simplification in module units before triangulation.
+        """
+
+        from .bevel import bevel_pair_from_planar
+
+        return bevel_pair_from_planar(
+            self,
+            shaft_angle_deg=shaft_angle_deg,
+            face_width=face_width,
+            mesh_max_error=mesh_max_error,
+            export_meshes=export_meshes,
+        )
 
     def render(self, output: str | Path | None = None) -> Path:
         """Render an assembled PNG preview.

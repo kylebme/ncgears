@@ -25,6 +25,9 @@ The implementation is divided into a few deliberately narrow layers:
   and public defaults. Dimensional tolerances in this file are factors of module.
 - `ncgears/result.py` loads the generated outlines and metadata and provides SVG
   and DXF export.
+- `ncgears/bevel.py` solves common-apex pitch-cone geometry, lofts the verified
+  outlines into indexed triangle solids, verifies mesh topology, and exports
+  STL and OBJ.
 - `ncgears/rendering.py` provides optional previews and animation. Rendering is
   downstream of generation and does not alter the delivered geometry.
 
@@ -44,6 +47,8 @@ flowchart TD
     H --> I["Optional global face clearance"]
     I --> J["Final connectivity and interference verification"]
     J --> K["Outline CSV and metadata JSON"]
+    K --> L["Optional common-apex bevel loft"]
+    L --> M["Watertight STL and OBJ meshes"]
 ```
 
 The drive and driven analytical bodies are independent until the cutter and pair
@@ -496,6 +501,46 @@ the tessellated finished solids establish contact.
 
 ## Output artifacts
 
+### Straight-tooth bevel loft
+
+Bevel generation deliberately follows the planar conjugate engine rather than
+introducing a second tooth-profile implementation. The planar result is the
+large-end section. Only closed pairs are accepted because both complete tooth
+counts are needed to define the pitch cones. Let `Sigma` be the intersecting
+shaft angle and let
+`u = Z_driven / Z_drive`. The external pitch-cone angles are
+
+```text
+delta_drive  = atan2(sin(Sigma), u + cos(Sigma))
+delta_driven = Sigma - delta_drive.
+```
+
+With large-end module `m`, the nominal pitch radii and common cone distance are
+
+```text
+r_drive  = m * Z_drive / 2
+r_driven = m * Z_driven / 2
+R = r_drive / sin(delta_drive) = r_driven / sin(delta_driven).
+```
+
+For face width `b` measured along the pitch-cone generator, the small-end scale
+is `s = 1 - b/R`. A large-end boundary point `(x, y)` becomes `(s*x, s*y)` at
+local axial coordinate `b*cos(delta)`. Corresponding drive and driven pitch
+points therefore lie on the same generator at cone distances `R` and `R-b`.
+
+The two polygonal caps use constrained Delaunay triangulation. Matching boundary
+rings are joined by consistently oriented triangle pairs. Every result is
+checked for positive volume, zero boundary edges, and exactly two incident
+faces at every indexed edge. Local meshes are the manufacturing-oriented
+artifacts; homogeneous transforms in metadata place both members at their
+common apex for assembled STL/OBJ export.
+
+This construction makes the full three-dimensional tooth surfaces ruled radial
+similarities of the verified large-end section. The two-dimensional conjugacy
+and interference report remains the geometric source contract. The loft is not
+a spherical-involute derivation and does not verify three-dimensional tooth
+bearing under load or misalignment.
+
 A successful generation writes the sampled source (`transmission.csv` or
 `centrode.csv`), counter-clockwise closed `drive.csv` and `driven.csv` outlines,
 and `metadata.json`. Each outline is expressed about its own shaft center; result
@@ -506,7 +551,9 @@ SVG export writes the delivered polygons directly. DXF export writes closed
 lightweight polylines and may simplify them with a separately specified
 module-scaled error. Neither export path participates in generation or
 verification. PNG, interactive Matplotlib, and GIF output are visualizations of
-the already generated pair.
+the already generated pair. Bevel generation additionally writes local binary
+STL files and an assembled indexed OBJ; STL and OBJ coordinates use millimetres
+even though those formats do not encode a unit declaration.
 
 ## Physical and numerical boundaries
 
