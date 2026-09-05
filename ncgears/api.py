@@ -884,12 +884,12 @@ def generate_bevel_from_transmission(
     render: bool = False,
     plot: bool = False,
 ) -> BevelGearPair:
-    """Generate a 3D straight-tooth noncircular bevel pair from ``psi(phi)``.
+    """Generate a 3D spherical-envelope bevel pair from ``psi(phi)``.
 
-    The returned result includes watertight local meshes, common-apex assembly
-    transforms, STL/OBJ exports, and the verified large-end two-dimensional
-    outlines. ``module`` is the large-end module; ``face_width`` is measured
-    along the pitch-cone generator.
+    The motion law defines two common-apex spherical pitch curves. Working
+    flanks are analytical envelopes of rolling great-circle crown-rack flanks;
+    the source planar outlines remain separate 2D artifacts. ``module`` is the
+    outer spherical module and ``face_width`` is radial from the common apex.
     """
 
     pair = generate_from_transmission(
@@ -957,7 +957,7 @@ def generate_bevel_from_centrode(
     render: bool = False,
     plot: bool = False,
 ) -> BevelGearPair:
-    """Generate a 3D straight-tooth bevel pair from drive radius ``r(phi)``."""
+    """Generate a 3D spherical-envelope bevel pair from drive radius ``r(phi)``."""
 
     pair = generate_from_centrode(
         expression,

@@ -25,9 +25,9 @@ The implementation is divided into a few deliberately narrow layers:
   and public defaults. Dimensional tolerances in this file are factors of module.
 - `ncgears/result.py` loads the generated outlines and metadata and provides SVG
   and DXF export.
-- `ncgears/bevel.py` solves common-apex pitch-cone geometry, lofts the verified
-  outlines into indexed triangle solids, verifies mesh topology, and exports
-  STL and OBJ.
+- `ncgears/bevel.py` derives common-apex spherical pitch curves from the motion,
+  constructs analytical crown-rack envelope flanks, tessellates radial solids,
+  verifies mesh topology, and exports STL and OBJ.
 - `ncgears/rendering.py` provides optional previews and animation. Rendering is
   downstream of generation and does not alter the delivered geometry.
 
@@ -47,8 +47,8 @@ flowchart TD
     H --> I["Optional global face clearance"]
     I --> J["Final connectivity and interference verification"]
     J --> K["Outline CSV and metadata JSON"]
-    K --> L["Optional common-apex bevel loft"]
-    L --> M["Watertight STL and OBJ meshes"]
+    K --> L["Optional spherical pitch-curve derivation"]
+    L --> M["Crown-rack envelope flanks and watertight 3D meshes"]
 ```
 
 The drive and driven analytical bodies are independent until the cutter and pair
@@ -501,45 +501,80 @@ the tessellated finished solids establish contact.
 
 ## Output artifacts
 
-### Straight-tooth bevel loft
+### Spherical crown-rack bevel profile
 
-Bevel generation deliberately follows the planar conjugate engine rather than
-introducing a second tooth-profile implementation. The planar result is the
-large-end section. Only closed pairs are accepted because both complete tooth
-counts are needed to define the pitch cones. Let `Sigma` be the intersecting
-shaft angle and let
-`u = Z_driven / Z_drive`. The external pitch-cone angles are
-
-```text
-delta_drive  = atan2(sin(Sigma), u + cos(Sigma))
-delta_driven = Sigma - delta_drive.
-```
-
-With large-end module `m`, the nominal pitch radii and common cone distance are
+Bevel generation consumes the sampled motion and its derivatives directly; the
+planar outlines are retained for 2D export but are not sections of the 3D gear.
+Only closed pairs are accepted. Let `a1` and `a2` be unit vectors along the two
+shaft axes, separated by `Sigma`, and let `q = d(psi)/d(phi)`. For an external
+pair, the common pitch generator in the fixed frame is the instantaneous
+relative-rotation axis
 
 ```text
-r_drive  = m * Z_drive / 2
-r_driven = m * Z_driven / 2
-R = r_drive / sin(delta_drive) = r_driven / sin(delta_driven).
+g(phi) = normalize(a1 + q(phi) * a2).
 ```
 
-For face width `b` measured along the pitch-cone generator, the small-end scale
-is `s = 1 - b/R`. A large-end boundary point `(x, y)` becomes `(s*x, s*y)` at
-local axial coordinate `b*cos(delta)`. Corresponding drive and driven pitch
-points therefore lie on the same generator at cone distances `R` and `R-b`.
+If `B` rotates the driven local z-axis onto `a2`, the body-fixed spherical pitch
+curves are
 
-The two polygonal caps use constrained Delaunay triangulation. Matching boundary
-rings are joined by consistently oriented triangle pairs. Every result is
-checked for positive volume, zero boundary edges, and exactly two incident
-faces at every indexed edge. Local meshes are the manufacturing-oriented
-artifacts; homogeneous transforms in metadata place both members at their
-common apex for assembled STL/OBJ export.
+```text
+p_drive(phi)  = Rz(-phi) * g(phi)
+p_driven(phi) = Rz(psi(phi)) * transpose(B) * g(phi).
+```
 
-This construction makes the full three-dimensional tooth surfaces ruled radial
-similarities of the verified large-end section. The two-dimensional conjugacy
-and interference report remains the geometric source contract. The loft is not
-a spherical-involute derivation and does not verify three-dimensional tooth
-bearing under load or misalignment.
+Their derivatives are evaluated analytically from `q` and `dq/dphi`, and each
+closed curve is reparameterized by unit-sphere rolling arc `s`. The driven curve
+is oriented oppositely so `p x dp/ds` points toward increasing tooth height on
+both members. The angular pitch is the same on both curves:
+
+```text
+P = length(p_drive) / Z_drive = length(p_driven) / Z_driven.
+```
+
+The outer cone distance is then `R = pi*m/P`; consequently the physical outer
+tooth pitch remains `pi*m` even when the pitch-cone angle changes around a
+noncircular gear.
+
+For pitch-curve frame `(p,t,n)` and one flank sign `sigma` in `{-1,+1}`, define
+
+```text
+lambda = sigma*P/4 - (s - tooth_phase)
+q_c    = cos(lambda)*p + sin(lambda)*t
+t_c    = -sin(lambda)*p + cos(lambda)*t
+f_c    = -sigma*sin(alpha)*t_c + cos(alpha)*n.
+```
+
+`q_c` and `f_c` locate and orient the rolling great-circle crown-rack flank. A
+point on that cutter arc is `x = cos(u)*q_c + sin(u)*f_c`. Applying the envelope
+condition to the moving great circle gives the closed form
+
+```text
+u = atan2(sigma*sin(alpha)*sin(lambda), cos(lambda)).
+```
+
+Thus working-flank evaluation does not use Boolean sweeps or fitted planar
+profiles. Tests verify both cutter incidence and the differentiated envelope
+condition. Generation also samples one pitch-line flank contact per drive tooth
+and reports the maximum assembled pitch-point and opposing-normal residuals.
+Optional clearance is a spherical normal offset toward the tooth material.
+Addendum and dedendum boundaries are spherical parallels of the pitch curve. The
+working flank stops at its valid base-limited branch; a radial spherical segment
+joins it to the dedendum rather than falsely continuing an involute below its
+base curve. This root transition is not a generated fillet and is reported as
+such in metadata.
+
+The unit-sphere boundary is scaled to radii `R` and `R-b`, where `b` is face
+width. Matching boundary directions form the functional radial tooth surfaces.
+Structured spherical rings close both end surfaces without replacing the teeth
+with planar cross sections. Every mesh is checked for positive volume, zero
+boundary edges, and exactly two incident faces at every indexed edge. Local gear
+origins are already the common apex; the driven assembly transform is a pure
+shaft-angle rotation.
+
+This construction is an analytical spherical crown-rack envelope, the
+noncircular analogue of spherical-involute generation. It addresses unloaded
+kinematic conjugacy, not tooth bearing, elastic deflection, root stress, or
+mounting-error sensitivity.
 
 A successful generation writes the sampled source (`transmission.csv` or
 `centrode.csv`), counter-clockwise closed `drive.csv` and `driven.csv` outlines,

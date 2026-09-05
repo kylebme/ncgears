@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bevel",
         action="store_true",
-        help="generate watertight straight-tooth 3D bevel meshes",
+        help="generate watertight spherical-envelope 3D bevel meshes",
     )
     parser.add_argument(
         "--shaft-angle",
@@ -57,14 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--face-width",
         type=float,
         metavar="MM",
-        help="bevel face width along the pitch cone; derived when omitted",
+        help="radial bevel face width from the common apex; derived when omitted",
     )
     parser.add_argument(
         "--mesh-max-error",
         type=float,
         default=DEFAULT_MESH_MAX_ERROR_MODULES,
         metavar="MODULES",
-        help="maximum 3D mesh section deviation in module units",
+        help="maximum spherical curve/cap tessellation deviation in module units",
     )
     parser.add_argument("--name", default="gear_pair")
     parser.add_argument("--teeth", type=int, default=DEFAULT_TEETH)

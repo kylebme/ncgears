@@ -3,7 +3,7 @@
 `ncgears` generates noncircular gear pairs from a transmission law or a
 pitch-curve shape.
 
-The generator creates 2D outlines or watertight straight-tooth 3D bevel models,
+The generator creates 2D outlines or watertight spherical-profile 3D bevel models,
 verifies the source pair for interference and contact-motion error, and exports
 CSV, SVG, DXF, STL, OBJ, JSON, PNG, and animated GIF files. It supports closed
 gears, finite open segments, deep nonconvex pitch curves, unequal ratios, and
@@ -75,11 +75,12 @@ pair.export_svg("two_lobe.svg")
 
 ## Noncircular bevel gears
 
-Use `generate_bevel()` to turn the verified noncircular tooth sections into a
-straight-tooth bevel pair. `module` is the large-end module, `shaft_angle_deg`
-is the angle between the intersecting shaft axes, and `face_width` is measured
-along the common pitch-cone generator. Bevel generation currently requires a
-closed pair so both complete tooth counts define the pitch cones:
+Use `generate_bevel()` to construct a crown-rack spherical-envelope bevel pair
+from the generated motion law. `module` is the outer spherical module,
+`shaft_angle_deg` is the angle between the intersecting shaft axes, and
+`face_width` is measured radially from the common apex. Bevel generation
+currently requires a closed pair so both complete spherical pitch curves and
+tooth counts are defined:
 
 ```python
 import ncgears
@@ -93,9 +94,11 @@ pair = ncgears.generate_bevel(
     name="two_lobe_bevel",
 )
 
+pair.drive_spherical_outline    # unit-sphere analytical tooth boundary
+pair.driven_spherical_outline
 pair.drive_mesh                 # indexed vertices and triangular faces
 pair.driven_mesh
-pair.assembled_drive_mesh       # transformed to the common pitch-cone apex
+pair.assembled_drive_mesh       # both local origins are the common apex
 pair.assembled_driven_mesh
 pair.export_stl("assembly.stl")
 pair.export_obj("assembly.obj")
@@ -103,15 +106,29 @@ pair.export_obj("assembly.obj")
 
 Generation automatically writes local `drive.stl` and `driven.stl` solids plus
 an assembled `pair.obj`. Each mesh is required to be oriented, watertight, and
-manifold. `mesh_max_error` controls large-end boundary simplification in module
-units and defaults to `0.001`; set it to zero to retain every outline point.
+manifold. `mesh_max_error` controls spherical-curve and cap tessellation in
+module units and defaults to `0.001`; zero selects the dense baseline sampling.
 
-The pitch-cone angles are solved from the shaft angle and tooth-count ratio, and
-both members are placed on one common apex. The verified planar outlines are the
-large-end sections; every section toward the apex is a radial similarity of that
-boundary. This is a practical straight-tooth conical-loft model, not a spherical
-involute or a tooth-bearing/load analysis. Validate contact pattern, strength,
+At each drive angle, the normalized instantaneous relative-rotation axis defines
+the common spherical pitch point. Transforming that point into each rotating
+gear frame produces the two noncircular pitch curves. Equal rolling arc fixes a
+shared angular tooth pitch, and the outer cone distance is selected so one tooth
+pitch is exactly `pi * module`.
+
+Each working flank is the closed-form envelope of a rolling great-circle
+crown-rack flank. This is the noncircular spherical analogue of an involute; the
+planar `drive.csv` and `driven.csv` outlines remain available for 2D export but
+do not define the 3D teeth. A spherical involute ends at its base curve, so the
+non-working root uses an explicit radial transition to a spherical dedendum
+parallel rather than extending the involute below its valid branch. Clearance is
+applied as a spherical normal offset. Validate contact pattern, root stress,
 manufacturing allowances, and mounting tolerances before production.
+
+The design follows the conjugate-action warning in the
+[Gear Solutions article](https://gearsolutions.com/features/involute-bevel-gears-the-importance-of-conjugate-action-in-design/)
+and the analytical spherical/base-curve treatments in
+[Fuentes et al.](https://thermalprocessing.com/media/2017/201703/0317-Forging.pdf)
+and [Shi et al.](https://ms.copernicus.org/articles/11/251/2020/).
 
 An existing result can also be converted with
 `pair.to_bevel(shaft_angle_deg=90, face_width=6.0)`.

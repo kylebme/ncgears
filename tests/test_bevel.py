@@ -9,16 +9,15 @@ import numpy as np
 import pytest
 
 import ncgears
+import ncgears.bevel as bevel_geometry
 from ncgears.bevel import BevelGearPair, TriangleMesh, loft_bevel_mesh
 from ncgears.cli import build_parser
 from ncgears.result import GearPair
 
 
-def _fixture_pair(directory: Path) -> GearPair:
+def _fixture_pair(directory: Path, *, modulation: float = 0.08) -> GearPair:
     directory.mkdir(parents=True)
-    drive = np.array(
-        [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]]
-    )
+    drive = np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]])
     driven = 0.5 * drive
     np.savetxt(
         directory / "drive.csv",
@@ -34,24 +33,42 @@ def _fixture_pair(directory: Path) -> GearPair:
         header="x,y",
         comments="",
     )
+    phi = np.linspace(0.0, 2.0 * math.pi, 1024, endpoint=False)
+    psi = phi - 0.5 * modulation * np.sin(2.0 * phi)
+    psi1 = 1.0 - modulation * np.cos(2.0 * phi)
+    psi2 = 2.0 * modulation * np.sin(2.0 * phi)
+    psi3 = 4.0 * modulation * np.cos(2.0 * phi)
+    np.savetxt(
+        directory / "transmission.csv",
+        np.column_stack((phi, psi, psi1, psi2, psi3)),
+        delimiter=",",
+        header="phi,psi,psi1,psi2,psi3",
+        comments="",
+    )
     metadata = {
         "name": "bevel_fixture",
         "topology": "closed",
         "input_mode": "transmission",
-        "drive_teeth": 16,
+        "drive_teeth": 8,
         "driven_teeth": 8,
-        "average_angular_ratio": 2.0,
+        "average_angular_ratio": 1.0,
+        "domain_start": 0.0,
+        "domain_end": 2.0 * math.pi,
+        "period": 2.0 * math.pi,
+        "cycle_delta": 2.0 * math.pi,
         "center_distance": 12.0,
         "maximum_transmission_error": 1e-5,
         "module": 1.0,
+        "pressure_angle_deg": 20.0,
+        "addendum_factor": 1.0,
+        "dedendum_factor": 1.2,
+        "clearance_distance": 0.0,
     }
-    (directory / "metadata.json").write_text(
-        json.dumps(metadata), encoding="utf-8"
-    )
+    (directory / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
     return GearPair.load(directory)
 
 
-def test_bevel_conversion_creates_watertight_tapered_solids(tmp_path: Path) -> None:
+def test_bevel_conversion_creates_spherical_involute_solids(tmp_path: Path) -> None:
     pair = _fixture_pair(tmp_path / "fixture")
 
     bevel = pair.to_bevel(
@@ -64,16 +81,20 @@ def test_bevel_conversion_creates_watertight_tapered_solids(tmp_path: Path) -> N
     assert isinstance(bevel, BevelGearPair)
     assert bevel.metadata["gear_geometry"] == "noncircular_bevel"
     assert bevel.metadata["dimensionality"] == 3
-    assert bevel.metadata["bevel_model"] == "straight_tooth_conical_loft"
+    assert bevel.metadata["bevel_model"] == "spherical_involute_crown_rack_envelope"
+    assert bevel.metadata["bevel_planar_outline_role"] == (
+        "retained_export_only_not_used_for_3d_flanks"
+    )
     assert bevel.face_width == pytest.approx(2.0)
-    assert bevel.cone_distance == pytest.approx(math.hypot(8.0, 4.0))
+    assert bevel.cone_distance > bevel.face_width
     assert bevel.small_end_scale == pytest.approx(
         1.0 - bevel.face_width / bevel.cone_distance
     )
 
     for mesh in (bevel.drive_mesh, bevel.driven_mesh):
-        assert mesh.vertices.shape == (8, 3)
-        assert mesh.faces.shape == (12, 3)
+        radii = np.linalg.norm(mesh.vertices, axis=1)
+        assert np.max(radii) == pytest.approx(bevel.cone_distance)
+        assert np.min(radii) == pytest.approx(bevel.cone_distance - bevel.face_width)
         assert mesh.signed_volume > 0.0
         assert mesh.volume > 0.0
         assert mesh.surface_area > 0.0
@@ -81,13 +102,16 @@ def test_bevel_conversion_creates_watertight_tapered_solids(tmp_path: Path) -> N
         assert mesh.boundary_edge_count == 0
         assert mesh.nonmanifold_edge_count == 0
 
-    drive_small = bevel.drive_mesh.vertices[4:, :2]
-    assert drive_small == pytest.approx(
-        bevel.small_end_scale * bevel.drive_mesh.vertices[:4, :2]
+    directions = bevel.drive_spherical_outline
+    assert directions.shape[1] == 3
+    assert np.linalg.norm(directions, axis=1) == pytest.approx(1.0)
+    assert (
+        np.ptp(np.arctan2(np.linalg.norm(directions[:, :2], axis=1), directions[:, 2]))
+        > 0.1
     )
 
 
-def test_bevel_assembly_places_both_pitch_cones_on_common_generator(
+def test_bevel_assembly_pitch_curves_share_the_instantaneous_generator(
     tmp_path: Path,
 ) -> None:
     bevel = _fixture_pair(tmp_path / "fixture").to_bevel(
@@ -95,44 +119,86 @@ def test_bevel_assembly_places_both_pitch_cones_on_common_generator(
         mesh_max_error=0.0,
         export_meshes=False,
     )
-    drive_radius = float(bevel.metadata["drive_large_end_pitch_radius"])
-    driven_radius = float(bevel.metadata["driven_large_end_pitch_radius"])
-    drive_angle = math.radians(
-        float(bevel.metadata["drive_pitch_cone_angle_deg"])
-    )
-    driven_angle = math.radians(
-        float(bevel.metadata["driven_pitch_cone_angle_deg"])
-    )
-
-    drive_large = bevel.drive_assembly_transform @ np.array(
-        [drive_radius, 0.0, 0.0, 1.0]
-    )
-    driven_large = bevel.driven_assembly_transform @ np.array(
-        [-driven_radius, 0.0, 0.0, 1.0]
-    )
-    drive_small = bevel.drive_assembly_transform @ np.array(
-        [
-            bevel.small_end_scale * drive_radius,
-            0.0,
-            bevel.face_width * math.cos(drive_angle),
-            1.0,
-        ]
-    )
-    driven_small = bevel.driven_assembly_transform @ np.array(
-        [
-            -bevel.small_end_scale * driven_radius,
-            0.0,
-            bevel.face_width * math.cos(driven_angle),
-            1.0,
-        ]
-    )
-
-    assert drive_large == pytest.approx(driven_large)
-    assert drive_small == pytest.approx(driven_small)
+    for angle in np.linspace(0.0, 2.0 * math.pi, 17):
+        drive, driven = bevel.assembled_pitch_directions(float(angle))
+        assert drive == pytest.approx(driven, abs=2e-12)
+    assert bevel.metadata["maximum_spherical_pitch_coincidence_residual"] < 2e-7
+    assert bevel.metadata["maximum_spherical_contact_normal_residual"] < 2e-7
     drive_axis = bevel.drive_assembly_transform[:3, 2]
     driven_axis = bevel.driven_assembly_transform[:3, 2]
     angle = math.degrees(math.acos(float(np.dot(drive_axis, driven_axis))))
     assert angle == pytest.approx(bevel.shaft_angle_deg)
+
+
+def test_spherical_pitch_curves_have_equal_angular_tooth_pitch(
+    tmp_path: Path,
+) -> None:
+    bevel = _fixture_pair(tmp_path / "fixture").to_bevel(
+        face_width=2.0,
+        mesh_max_error=0.003,
+        export_meshes=False,
+    )
+
+    drive_pitch = bevel._construction.drive_curve.length / bevel.drive_teeth
+    driven_pitch = bevel._construction.driven_curve.length / bevel.driven_teeth
+    assert drive_pitch == pytest.approx(driven_pitch, rel=2e-8)
+    assert bevel.cone_distance * drive_pitch == pytest.approx(math.pi)
+    assert (
+        bevel.metadata["drive_pitch_cone_angle_max_deg"]
+        > bevel.metadata["drive_pitch_cone_angle_min_deg"]
+    )
+
+
+def test_circular_limit_has_constant_spherical_pitch_cones(tmp_path: Path) -> None:
+    bevel = _fixture_pair(tmp_path / "fixture", modulation=0.0).to_bevel(
+        face_width=2.0,
+        mesh_max_error=0.004,
+        export_meshes=False,
+    )
+
+    assert bevel.metadata["drive_pitch_cone_angle_min_deg"] == pytest.approx(45.0)
+    assert bevel.metadata["drive_pitch_cone_angle_max_deg"] == pytest.approx(45.0)
+    assert bevel.metadata["driven_pitch_cone_angle_min_deg"] == pytest.approx(45.0)
+    expected_distance = 0.5 * bevel.drive_teeth / math.sin(math.pi / 4.0)
+    assert bevel.cone_distance == pytest.approx(expected_distance, rel=2e-10)
+
+
+def test_working_flank_satisfies_great_circle_envelope_equations(
+    tmp_path: Path,
+) -> None:
+    bevel = _fixture_pair(tmp_path / "fixture").to_bevel(
+        face_width=2.0,
+        mesh_max_error=0.003,
+        export_meshes=False,
+    )
+    curve = bevel._construction.drive_curve
+    pitch = curve.length / bevel.drive_teeth
+    pressure_angle = math.radians(20.0)
+    arc = 0.37 * pitch
+
+    def cutter_normal(value: float) -> np.ndarray:
+        point, tangent, normal = curve.state(value)
+        lam = pitch / 4.0 - value
+        shifted = math.cos(lam) * point + math.sin(lam) * tangent
+        shifted_tangent = -math.sin(lam) * point + math.cos(lam) * tangent
+        cutter_tangent = (
+            -math.sin(pressure_angle) * shifted_tangent
+            + math.cos(pressure_angle) * normal
+        )
+        return np.cross(shifted, cutter_tangent)
+
+    flank = bevel_geometry.spherical_involute_point(
+        curve,
+        arc,
+        tooth_phase=0.0,
+        flank_sign=1,
+        angular_pitch=pitch,
+        pressure_angle=pressure_angle,
+    )
+    step = 1e-6 * pitch
+    derivative = (cutter_normal(arc + step) - cutter_normal(arc - step)) / (2.0 * step)
+    assert float(np.dot(cutter_normal(arc), flank)) == pytest.approx(0.0, abs=2e-11)
+    assert float(np.dot(derivative, flank)) == pytest.approx(0.0, abs=2e-8)
 
 
 def test_bevel_exports_binary_stl_and_named_obj(tmp_path: Path) -> None:
@@ -145,9 +211,7 @@ def test_bevel_exports_binary_stl_and_named_obj(tmp_path: Path) -> None:
         assert (bevel.directory / filename).is_file()
     stl = bevel.export_stl(tmp_path / "assembly.stl")
     obj = bevel.export_obj(tmp_path / "assembly.obj")
-    triangle_count = (
-        bevel.drive_mesh.triangle_count + bevel.driven_mesh.triangle_count
-    )
+    triangle_count = bevel.drive_mesh.triangle_count + bevel.driven_mesh.triangle_count
     assert stl.stat().st_size == 84 + 50 * triangle_count
     document = obj.read_text(encoding="utf-8")
     assert "o drive\n" in document
@@ -157,7 +221,9 @@ def test_bevel_exports_binary_stl_and_named_obj(tmp_path: Path) -> None:
     loaded = GearPair.load(bevel.directory)
     assert isinstance(loaded, BevelGearPair)
     assert loaded.drive_mesh.is_watertight
-    assert loaded.metadata["drive_mesh_triangle_count"] == 12
+    assert (
+        loaded.metadata["drive_mesh_triangle_count"] == bevel.drive_mesh.triangle_count
+    )
 
 
 def test_concave_outline_lofts_without_filling_the_notch() -> None:
@@ -182,12 +248,7 @@ def test_concave_outline_lofts_without_filling_the_notch() -> None:
 
     expected_area = 5.0
     axial_depth = math.sqrt(0.5)
-    expected_volume = (
-        axial_depth
-        * expected_area
-        * (1.0 + 0.8 + 0.8**2)
-        / 3.0
-    )
+    expected_volume = axial_depth * expected_area * (1.0 + 0.8 + 0.8**2) / 3.0
     assert mesh.is_watertight
     assert mesh.volume == pytest.approx(expected_volume)
 

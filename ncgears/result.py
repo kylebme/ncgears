@@ -147,12 +147,12 @@ class GearPair:
         mesh_max_error: float = DEFAULT_MESH_MAX_ERROR_MODULES,
         export_meshes: bool = True,
     ) -> BevelGearPair:
-        """Create a straight-tooth 3D bevel model from this generated pair.
+        """Create a spherical crown-rack-envelope 3D bevel model.
 
-        ``face_width`` is measured along the common pitch-cone generator in
+        ``face_width`` is measured radially from the common apex in
         millimetres. If omitted, it defaults to the smaller of ten modules and
-        one third of the pitch-cone distance. ``mesh_max_error`` controls
-        boundary simplification in module units before triangulation.
+        one third of the outer cone distance. ``mesh_max_error`` controls
+        spherical curve and cap tessellation in module units.
         """
 
         from .bevel import bevel_pair_from_planar
